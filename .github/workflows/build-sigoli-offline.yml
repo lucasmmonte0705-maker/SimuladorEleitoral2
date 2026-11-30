@@ -19,7 +19,7 @@ jobs:
           test -d "$ROOT/public/data"
           test -d "$ROOT/public/geo"
 
-      - name: Build data bundle
+      - name: Build and split data bundle
         run: |
           set -e
           ROOT="$(find . -maxdepth 1 -type d -name 'Sigoli-TSE-*' | head -1)"
@@ -29,11 +29,29 @@ jobs:
           find bundle -type f | sort > bundle/FILELIST.txt
           du -sh bundle
           zip -qr9 sigoli-offline-data.zip bundle
+          split -b 200M -d -a 2 sigoli-offline-data.zip sigoli-offline-data.part-
+          ls -lh sigoli-offline-data.part-*
 
-      - name: Upload bundle
+      - name: Upload part 00
         uses: actions/upload-artifact@v4
         with:
-          name: sigoli-offline-data
-          path: sigoli-offline-data.zip
+          name: sigoli-offline-data-part-00
+          path: sigoli-offline-data.part-00
+          compression-level: 0
+          retention-days: 7
+
+      - name: Upload part 01
+        uses: actions/upload-artifact@v4
+        with:
+          name: sigoli-offline-data-part-01
+          path: sigoli-offline-data.part-01
+          compression-level: 0
+          retention-days: 7
+
+      - name: Upload part 02
+        uses: actions/upload-artifact@v4
+        with:
+          name: sigoli-offline-data-part-02
+          path: sigoli-offline-data.part-02
           compression-level: 0
           retention-days: 7
