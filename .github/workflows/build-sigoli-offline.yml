@@ -1,0 +1,39 @@
+name: Build offline Sigoli bundle
+
+on:
+  push:
+    paths:
+      - ".github/workflows/build-sigoli-offline.yml"
+  workflow_dispatch:
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Sigoli-TSE
+        run: |
+          set -e
+          curl -L --retry 3 --fail -o sigoli.zip https://github.com/matheus-sigoli/Sigoli-TSE/archive/refs/heads/main.zip
+          unzip -q sigoli.zip
+          ROOT="$(find . -maxdepth 1 -type d -name 'Sigoli-TSE-*' | head -1)"
+          test -d "$ROOT/public/data"
+          test -d "$ROOT/public/geo"
+
+      - name: Build data bundle
+        run: |
+          set -e
+          ROOT="$(find . -maxdepth 1 -type d -name 'Sigoli-TSE-*' | head -1)"
+          mkdir -p bundle/data bundle/geo
+          cp -R "$ROOT/public/data/." bundle/data/
+          cp -R "$ROOT/public/geo/." bundle/geo/
+          find bundle -type f | sort > bundle/FILELIST.txt
+          du -sh bundle
+          zip -qr9 sigoli-offline-data.zip bundle
+
+      - name: Upload bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: sigoli-offline-data
+          path: sigoli-offline-data.zip
+          compression-level: 0
+          retention-days: 7
