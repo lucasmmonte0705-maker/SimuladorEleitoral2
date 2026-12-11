@@ -1,57 +1,189 @@
-name: Build offline Sigoli bundle
+name: Publicar dados offline do simulador
 
 on:
   push:
+    branches: [main]
     paths:
       - ".github/workflows/build-sigoli-offline.yml"
   workflow_dispatch:
 
+permissions:
+  contents: write
+
+concurrency:
+  group: sigoli-offline-data
+  cancel-in-progress: false
+
 jobs:
   bundle:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
-      - name: Download Sigoli-TSE
+      - name: Identificar versão atual do Sigoli.TSE
+        id: source
+        shell: bash
         run: |
-          set -e
-          curl -L --retry 3 --fail -o sigoli.zip https://github.com/matheus-sigoli/Sigoli-TSE/archive/refs/heads/main.zip
-          unzip -q sigoli.zip
-          ROOT="$(find . -maxdepth 1 -type d -name 'Sigoli-TSE-*' | head -1)"
+          set -euo pipefail
+          SHA="$(curl -fsSL --retry 3 https://api.github.com/repos/matheus-sigoli/Sigoli-TSE/commits/main | python3 -c 'import json,sys; print(json.load(sys.stdin)["sha"])')"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "Fonte Sigoli.TSE: $SHA"
+
+      - name: Baixar snapshot da fonte
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          curl -fL --retry 4 --retry-delay 3 \
+            "https://github.com/matheus-sigoli/Sigoli-TSE/archive/${SOURCE_SHA}.zip" \
+            -o sigoli-source.zip
+          unzip -q sigoli-source.zip
+          ROOT="Sigoli-TSE-${SOURCE_SHA}"
           test -d "$ROOT/public/data"
           test -d "$ROOT/public/geo"
+          echo "SOURCE_ROOT=$ROOT" >> "$GITHUB_ENV"
+          du -sh sigoli-source.zip "$ROOT/public/data" "$ROOT/public/geo"
 
-      - name: Build and split data bundle
+      - name: Selecionar e compactar dados sem locais de votação
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
         run: |
-          set -e
-          ROOT="$(find . -maxdepth 1 -type d -name 'Sigoli-TSE-*' | head -1)"
-          mkdir -p bundle/data bundle/geo
-          cp -R "$ROOT/public/data/." bundle/data/
-          cp -R "$ROOT/public/geo/." bundle/geo/
-          find bundle -type f | sort > bundle/FILELIST.txt
-          du -sh bundle
-          zip -qr9 sigoli-offline-data.zip bundle
-          split -b 200M -d -a 2 sigoli-offline-data.zip sigoli-offline-data.part-
-          ls -lh sigoli-offline-data.part-*
+          set -euo pipefail
+          python3 - "$SOURCE_ROOT" "$SOURCE_SHA" <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile, ZIP_DEFLATED
+          from datetime import datetime, timezone
+          import json, sys
 
-      - name: Upload part 00
-        uses: actions/upload-artifact@v4
-        with:
-          name: sigoli-offline-data-part-00
-          path: sigoli-offline-data.part-00
-          compression-level: 0
-          retention-days: 7
+          root = Path(sys.argv[1])
+          source_sha = sys.argv[2]
+          out = Path.cwd()
+          data_root = root / "public" / "data"
+          geo_root = root / "public" / "geo"
+          excluded_geo = {"locais", "locais-areas", "bairros"}
+          root_geo_files = {"br.json", "estados.json", "malhas.json", "mundo.json", "regioes.json"}
+          root_geo_dirs = {"uf", "zonas", "zonas-cidade"}
+          year_geo_dirs = {"uf", "zonas", "zonas-cidade"}
 
-      - name: Upload part 01
-        uses: actions/upload-artifact@v4
-        with:
-          name: sigoli-offline-data-part-01
-          path: sigoli-offline-data.part-01
-          compression-level: 0
-          retention-days: 7
+          def selected_geo(rel: Path) -> bool:
+              parts = rel.parts
+              if any(p.lower() in excluded_geo for p in parts):
+                  return False
+              if len(parts) == 1:
+                  return parts[0] in root_geo_files
+              if parts[0] in root_geo_dirs:
+                  return len(parts) == 2
+              if len(parts[0]) == 4 and parts[0].isdigit():
+                  if len(parts) == 2:
+                      return parts[1] in {"br.json", "estados.json", "malhas.json"}
+                  if len(parts) >= 3 and parts[1] in year_geo_dirs:
+                      return True
+              return False
 
-      - name: Upload part 02
-        uses: actions/upload-artifact@v4
-        with:
-          name: sigoli-offline-data-part-02
-          path: sigoli-offline-data.part-02
-          compression-level: 0
-          retention-days: 7
+          data_files = sorted(p for p in data_root.rglob("*")
+                              if p.is_file() and "locais" not in {x.lower() for x in p.relative_to(data_root).parts})
+          geo_files = sorted(p for p in geo_root.rglob("*")
+                             if p.is_file() and selected_geo(p.relative_to(geo_root)))
+          if not data_files:
+              raise SystemExit("Nenhum arquivo de resultado municipal/zona foi selecionado.")
+          if not geo_files:
+              raise SystemExit("Nenhuma malha municipal/zona foi selecionada.")
+
+          def inventory(files, base):
+              by_year = {}
+              total = 0
+              for p in files:
+                  rel = p.relative_to(base).as_posix()
+                  size = p.stat().st_size
+                  total += size
+                  first = rel.split("/", 1)[0]
+                  year = first if first.isdigit() else "base"
+                  item = by_year.setdefault(year, {"files": 0, "bytes": 0})
+                  item["files"] += 1
+                  item["bytes"] += size
+              return {"files": len(files), "uncompressed_bytes": total, "by_year": by_year}
+
+          data_info = inventory(data_files, data_root)
+          geo_info = inventory(geo_files, geo_root)
+          generated = datetime.now(timezone.utc).isoformat()
+          notes = (
+              "Pacotes gerados a partir do repositório público Sigoli.TSE. "
+              "O pacote de resultados contém dados por município e zona presentes em public/data, "
+              "mas exclui os diretórios de locais de votação. O pacote geográfico contém malhas municipais, "
+              "UFs, zonas e zonas-cidade, preservando os caminhos e anos originais; exclui locais, áreas de locais e bairros."
+          )
+          manifest = {
+              "format_version": 1,
+              "source_repository": "https://github.com/matheus-sigoli/Sigoli-TSE",
+              "source_commit": source_sha,
+              "source_commit_url": f"https://github.com/matheus-sigoli/Sigoli-TSE/commit/{source_sha}",
+              "generated_at_utc": generated,
+              "notes": notes,
+              "archives": {
+                  "results": {"file": "simulador-resultados-municipios-zonas.zip", "root": "data/", **data_info,
+                              "excluded": ["**/locais/**"]},
+                  "geometries": {"file": "simulador-malhas-municipais-zonas.zip", "root": "geo/", **geo_info,
+                                 "excluded": ["locais/", "locais-areas/", "bairros/"]}
+              }
+          }
+          readme = (
+              "DADOS OFFLINE — SIMULADOR ELEITORAL\n\n"
+              f"Fonte: https://github.com/matheus-sigoli/Sigoli-TSE\nCommit da fonte: {source_sha}\n"
+              f"Gerado em (UTC): {generated}\n\n"
+              "Este pacote preserva a estrutura de diretórios original para facilitar a integração.\n"
+              "Resultados: dados por município e zona; diretórios de locais de votação foram excluídos.\n"
+              "Geometrias: malhas municipais/estaduais, zonas e zonas-cidade; locais, áreas de locais e bairros foram excluídos.\n"
+              "A existência de um arquivo não significa, por si só, que o simulador atual já tenha interface para aquele cargo/ano.\n"
+          )
+
+          def make_zip(path, prefix, files, base):
+              with ZipFile(path, "w", compression=ZIP_DEFLATED, compresslevel=9, allowZip64=True) as z:
+                  z.writestr(f"{prefix}/LEIA-ME.txt", readme)
+                  z.writestr(f"{prefix}/manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+                  for i, p in enumerate(files, 1):
+                      z.write(p, f"{prefix}/{p.relative_to(base).as_posix()}")
+                      if i % 1000 == 0:
+                          print(f"{prefix}: {i}/{len(files)} arquivos compactados", flush=True)
+
+          results_zip = out / "simulador-resultados-municipios-zonas.zip"
+          geo_zip = out / "simulador-malhas-municipais-zonas.zip"
+          make_zip(results_zip, "data", data_files, data_root)
+          make_zip(geo_zip, "geo", geo_files, geo_root)
+
+          # GitHub Releases aceita assets de até 2 GiB. Mantemos margem abaixo do limite.
+          limit = 1_900 * 1024 * 1024
+          for p in (results_zip, geo_zip):
+              if p.stat().st_size >= limit:
+                  raise SystemExit(f"{p.name} excede a margem segura para asset de Release: {p.stat().st_size} bytes")
+
+          manifest["archives"]["results"]["compressed_bytes"] = results_zip.stat().st_size
+          manifest["archives"]["geometries"]["compressed_bytes"] = geo_zip.stat().st_size
+          (out / "manifest-dados-offline.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+          print(json.dumps(manifest["archives"], ensure_ascii=False, indent=2))
+          PY
+          sha256sum simulador-resultados-municipios-zonas.zip simulador-malhas-municipais-zonas.zip manifest-dados-offline.json > SHA256SUMS.txt
+          ls -lh simulador-*.zip manifest-dados-offline.json SHA256SUMS.txt
+
+      - name: Publicar pacotes permanentes em GitHub Releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="dados-offline"
+          TITLE="Pacotes de dados offline do Simulador Eleitoral"
+          NOTES="Pacotes compactados derivados do Sigoli.TSE.\n\n- **Malhas:** municípios, UFs, zonas e zonas-cidade; sem locais, áreas de locais e bairros.\n- **Resultados:** arquivos por município e zona de todos os anos/cargos publicados pela fonte; sem diretórios de locais de votação.\n- Inclui manifesto e hashes SHA-256.\n- A origem e o commit exato do Sigoli.TSE estão no manifesto.\n\nOs arquivos são assets permanentes de Release e não entram no histórico Git nem no limite de 100 MB por arquivo do repositório."
+          printf '%b\n' "$NOTES" > release-notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md
+          else
+            gh release create "$TAG" --title "$TITLE" --notes-file release-notes.md --target "$GITHUB_SHA"
+          fi
+          gh release upload "$TAG" \
+            simulador-resultados-municipios-zonas.zip \
+            simulador-malhas-municipais-zonas.zip \
+            manifest-dados-offline.json \
+            SHA256SUMS.txt \
+            --clobber
+          gh release view "$TAG"
