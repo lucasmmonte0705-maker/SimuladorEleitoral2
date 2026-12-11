@@ -1,0 +1,137 @@
+name: Publicar dados offline em GitHub Pages
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: "Commit do Sigoli.TSE (deixe o padrão para usar a mesma versão dos pacotes atuais)"
+        required: false
+        default: "1264267a2e05f98e109563a967c6021a20688acd"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sigoli-offline-pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Baixar snapshot exato do Sigoli.TSE
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          curl -fL --retry 4 --retry-delay 3 \
+            "https://github.com/matheus-sigoli/Sigoli-TSE/archive/${SOURCE_SHA}.zip" \
+            -o sigoli-source.zip
+          unzip -q sigoli-source.zip
+          ROOT="Sigoli-TSE-${SOURCE_SHA}"
+          test -d "$ROOT/public/data"
+          test -d "$ROOT/public/geo"
+          echo "SOURCE_ROOT=$ROOT" >> "$GITHUB_ENV"
+
+      - name: Preparar somente dados municipais, estaduais e de zonas
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$SOURCE_ROOT" "${{ inputs.source_sha }}" <<'PY'
+          from pathlib import Path
+          import shutil, sys
+
+          root = Path(sys.argv[1])
+          source_sha = sys.argv[2]
+          data_root = root / "public" / "data"
+          geo_root = root / "public" / "geo"
+          site = Path("_site")
+          (site / "data").mkdir(parents=True, exist_ok=True)
+          (site / "geo").mkdir(parents=True, exist_ok=True)
+
+          excluded_data = {"locais", "bairros"}
+          data_files = sorted(
+              p for p in data_root.rglob("*")
+              if p.is_file()
+              and not (excluded_data & {x.lower() for x in p.relative_to(data_root).parts})
+          )
+
+          excluded_geo = {"locais", "locais-areas", "bairros"}
+          root_geo_files = {"br.json", "estados.json", "malhas.json", "mundo.json", "regioes.json"}
+          root_geo_dirs = {"uf", "zonas", "zonas-cidade"}
+          year_geo_dirs = {"uf", "zonas", "zonas-cidade"}
+
+          def selected_geo(rel):
+              parts = rel.parts
+              if any(p.lower() in excluded_geo for p in parts):
+                  return False
+              if len(parts) == 1:
+                  return parts[0] in root_geo_files
+              if parts[0] in root_geo_dirs:
+                  return len(parts) == 2
+              if len(parts[0]) == 4 and parts[0].isdigit():
+                  if len(parts) == 2:
+                      return parts[1] in {"br.json", "estados.json", "malhas.json"}
+                  if len(parts) >= 3 and parts[1] in year_geo_dirs:
+                      return True
+              return False
+
+          geo_files = sorted(p for p in geo_root.rglob("*") if p.is_file() and selected_geo(p.relative_to(geo_root)))
+          if not data_files or not geo_files:
+              raise SystemExit(f"Seleção vazia: data={len(data_files)}, geo={len(geo_files)}")
+
+          total_bytes = sum(p.stat().st_size for p in data_files) + sum(p.stat().st_size for p in geo_files)
+          # GitHub Pages limita o site publicado a 1 GB; mantemos margem de segurança.
+          if total_bytes >= 950_000_000:
+              raise SystemExit(f"Site excederia o limite operacional seguro: {total_bytes} bytes")
+
+          for i, p in enumerate(data_files, 1):
+              rel = p.relative_to(data_root)
+              dest = site / "data" / rel
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copy2(p, dest)
+              if i % 2000 == 0:
+                  print(f"Resultados: {i}/{len(data_files)}", flush=True)
+
+          for i, p in enumerate(geo_files, 1):
+              rel = p.relative_to(geo_root)
+              dest = site / "geo" / rel
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copy2(p, dest)
+              if i % 250 == 0:
+                  print(f"Malhas: {i}/{len(geo_files)}", flush=True)
+
+          (site / "index.html").write_text(
+              "<!doctype html><meta charset='utf-8'><title>Dados offline — Simulador Eleitoral</title>"
+              "<h1>Acervo de dados do Simulador Eleitoral</h1>"
+              "<p>Arquivos públicos de resultados municipais/zonais e malhas municipais/estaduais/zonais.</p>"
+              "<p>Locais de votação e bairros não estão incluídos nesta etapa.</p>"
+              f"<p>Fonte: <a href='https://github.com/matheus-sigoli/Sigoli-TSE/commit/{source_sha}'>{source_sha}</a></p>",
+              encoding="utf-8"
+          )
+          print(f"Pronto: {len(data_files)} arquivos de resultados + {len(geo_files)} arquivos geográficos; {total_bytes} bytes sem compressão.")
+          PY
+
+      - name: Configurar GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Enviar site estático para publicação
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publicar acervo
+        id: deployment
+        uses: actions/deploy-pages@v4
