@@ -10,7 +10,7 @@ Release permanente: <https://github.com/lucasmmonte0705-maker/SimuladorEleitoral
 - `simulador-resultados-municipios-zonas.zip`: resultados publicados por município e zona, para os anos e cargos existentes na fonte.
 - `manifest-dados-offline.json` e `SHA256SUMS.txt`: origem, commit exato, inventário, tamanhos e verificação de integridade.
 
-Os dois pacotes deixam de fora, por enquanto, os dados e geometrias de locais de votação. O pacote geográfico também deixa de fora bairros e áreas dos locais. Esses níveis ficam para uma etapa posterior.
+Os dois pacotes deixam de fora, por enquanto, os dados e geometrias de locais de votação. O pacote de resultados também exclui dados por bairros; o pacote geográfico exclui bairros e áreas dos locais. Esses níveis ficam para uma etapa posterior.
 
 ## Dados adicionais encontrados na fonte
 
