@@ -12,10 +12,21 @@ Release permanente: <https://github.com/lucasmmonte0705-maker/SimuladorEleitoral
 
 Os dois pacotes deixam de fora, por enquanto, os dados e geometrias de locais de votação. O pacote geográfico também deixa de fora bairros e áreas dos locais. Esses níveis ficam para uma etapa posterior.
 
-## Fonte e atualização
+## Dados adicionais encontrados na fonte
 
-Os pacotes são construídos automaticamente a partir do repositório público [matheus-sigoli/Sigoli-TSE](https://github.com/matheus-sigoli/Sigoli-TSE), usando o commit registrado no manifesto. A execução pode ser iniciada manualmente em **Actions → Publicar dados offline do simulador → Run workflow**. Uma alteração no workflow também dispara uma nova publicação.
+A versão atual do Sigoli.TSE contém mais do que os dados presidenciais, de governador e senador já usados no HTML atual:
+
+- Eleições municipais de **2024**, para prefeito e vereador.
+- Eleições gerais de **2026** com Presidente, Governador, Senador, Deputado Federal e Deputado Estadual/Distrital.
+- Dados de Deputados e outros cargos para várias eleições anteriores, com cobertura variável por ano e UF.
+- Registros históricos de eleições e plebiscito, desde 1945 e, para algumas séries presidenciais por estado, até o fim do século XIX.
+
+Esses arquivos entram no pacote para preservação e possível integração futura. A presença de um resultado no pacote não ativa automaticamente um cargo/ano na interface do simulador atual; isso exige adaptar a interface e os cálculos correspondentes.
+
+## Fonte, licença e atualização
+
+Os pacotes são construídos a partir do repositório público [matheus-sigoli/Sigoli-TSE](https://github.com/matheus-sigoli/Sigoli-TSE), usando o commit registrado no manifesto. O repositório de origem não declara uma licença no cadastro do GitHub. Os arquivos de origem apontam principalmente para dados eleitorais do TSE e malhas do IBGE; a atribuição e o commit de origem são preservados para permitir conferência e revisão dos termos aplicáveis.
+
+A execução pode ser iniciada manualmente em **Actions → Publicar dados offline do simulador → Run workflow**. Uma alteração no workflow também dispara uma nova publicação.
 
 **Importante:** os arquivos do Release ficam disponíveis para download, mas ainda não foram conectados ao carregador do HTML. A integração para que o simulador passe a ler esses pacotes sem depender dos servidores do Sigoli será uma etapa separada.
-
-A presença de dados de um cargo ou ano na origem não significa automaticamente que a interface atual do simulador já ofereça esse cargo ou ano.
