@@ -82,7 +82,7 @@ jobs:
               return False
 
           data_files = sorted(p for p in data_root.rglob("*")
-                              if p.is_file() and "locais" not in {x.lower() for x in p.relative_to(data_root).parts})
+                              if p.is_file() and not ({"locais", "bairros"} & {x.lower() for x in p.relative_to(data_root).parts}))
           geo_files = sorted(p for p in geo_root.rglob("*")
                              if p.is_file() and selected_geo(p.relative_to(geo_root)))
           if not data_files:
@@ -110,7 +110,7 @@ jobs:
           notes = (
               "Pacotes gerados a partir do repositório público Sigoli.TSE. "
               "O pacote de resultados contém dados por município e zona presentes em public/data, "
-              "mas exclui os diretórios de locais de votação. O pacote geográfico contém malhas municipais, "
+              "mas exclui os diretórios de locais de votação e bairros. O pacote geográfico contém malhas municipais, "
               "UFs, zonas e zonas-cidade, preservando os caminhos e anos originais; exclui locais, áreas de locais e bairros."
           )
           manifest = {
@@ -122,7 +122,7 @@ jobs:
               "notes": notes,
               "archives": {
                   "results": {"file": "simulador-resultados-municipios-zonas.zip", "root": "data/", **data_info,
-                              "excluded": ["**/locais/**"]},
+                              "excluded": ["**/locais/**", "**/bairros/**"]},
                   "geometries": {"file": "simulador-malhas-municipais-zonas.zip", "root": "geo/", **geo_info,
                                  "excluded": ["locais/", "locais-areas/", "bairros/"]}
               }
@@ -132,7 +132,7 @@ jobs:
               f"Fonte: https://github.com/matheus-sigoli/Sigoli-TSE\nCommit da fonte: {source_sha}\n"
               f"Gerado em (UTC): {generated}\n\n"
               "Este pacote preserva a estrutura de diretórios original para facilitar a integração.\n"
-              "Resultados: dados por município e zona; diretórios de locais de votação foram excluídos.\n"
+              "Resultados: dados por município e zona; diretórios de locais de votação e bairros foram excluídos.\n"
               "Geometrias: malhas municipais/estaduais, zonas e zonas-cidade; locais, áreas de locais e bairros foram excluídos.\n"
               "A existência de um arquivo não significa, por si só, que o simulador atual já tenha interface para aquele cargo/ano.\n"
           )
