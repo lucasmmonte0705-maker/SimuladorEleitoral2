@@ -1,6 +1,9 @@
 name: Publicar dados offline em GitHub Pages
 
 on:
+  push:
+    paths:
+      - '.github/workflows/deploy-offline-data.yml'
   workflow_dispatch:
     inputs:
       source_sha:
@@ -24,7 +27,7 @@ jobs:
       - name: Baixar snapshot exato do Sigoli.TSE
         shell: bash
         env:
-          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_SHA: ${{ inputs.source_sha || '1264267a2e05f98e109563a967c6021a20688acd' }}
         run: |
           set -euo pipefail
           curl -fL --retry 4 --retry-delay 3 \
