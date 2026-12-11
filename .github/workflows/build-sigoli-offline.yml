@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   group: sigoli-offline-data
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   bundle:
@@ -169,11 +169,12 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           TAG="dados-offline"
           TITLE="Pacotes de dados offline do Simulador Eleitoral"
-          NOTES="Pacotes compactados derivados do Sigoli.TSE.\n\n- **Malhas:** municípios, UFs, zonas e zonas-cidade; sem locais, áreas de locais e bairros.\n- **Resultados:** arquivos por município e zona de todos os anos/cargos publicados pela fonte; sem diretórios de locais de votação.\n- Inclui manifesto e hashes SHA-256.\n- A origem e o commit exato do Sigoli.TSE estão no manifesto.\n\nOs arquivos são assets permanentes de Release e não entram no histórico Git nem no limite de 100 MB por arquivo do repositório."
+          NOTES="Pacotes compactados derivados do Sigoli.TSE.\n\n- **Malhas:** municípios, UFs, zonas e zonas-cidade; sem locais, áreas de locais e bairros.\n- **Resultados:** arquivos por município e zona de todos os anos/cargos publicados pela fonte; sem diretórios de locais ou bairros.\n- Inclui manifesto e hashes SHA-256.\n- A origem e o commit exato do Sigoli.TSE estão no manifesto.\n\nOs arquivos são assets permanentes de Release e não entram no histórico Git nem no limite de 100 MB por arquivo do repositório."
           printf '%b\n' "$NOTES" > release-notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md
