@@ -1,0 +1,8 @@
+name = "simulador-eleitoral-dados"
+main = "cloudflare-worker/src/index.js"
+compatibility_date = "2026-12-11"
+workers_dev = true
+
+[[r2_buckets]]
+binding = "DATA"
+bucket_name = "simulador-eleitoral-data"
