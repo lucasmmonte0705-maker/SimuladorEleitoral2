@@ -1,5 +1,4 @@
 const ALLOWED_PREFIXES = ["data/", "geo/", "ibge/"];
-const ALLOWED_ORIGIN = "https://lucasmmonte0705-maker.github.io";
 
 export default {
   async fetch(request, env, ctx) {
