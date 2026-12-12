@@ -29,7 +29,7 @@ jobs:
       AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       AWS_DEFAULT_REGION: auto
-      R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME || 'simulador-eleitoral-data' }}
+      R2_BUCKET_NAME: simulador-eleitoral-data
     steps:
       - name: Baixar arquivos de implantação
         uses: actions/checkout@v4
@@ -224,13 +224,15 @@ jobs:
           PY
 
       - name: Instalar AWS CLI compatível com S3
-        run: python3 -m pip install --user awscli
+        run: |
+          python3 -m venv "$RUNNER_TEMP/awscli"
+          "$RUNNER_TEMP/awscli/bin/pip" install awscli
+          echo "$RUNNER_TEMP/awscli/bin" >> "$GITHUB_PATH"
 
       - name: Publicar arquivos no R2
         shell: bash
         run: |
           set -euo pipefail
-          export PATH="$HOME/.local/bin:$PATH"
           ENDPOINT="https://${CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com"
           aws s3 sync _site/ "s3://${R2_BUCKET_NAME}/" \
             --endpoint-url "$ENDPOINT" \
