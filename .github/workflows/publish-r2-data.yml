@@ -1,0 +1,247 @@
+name: Preparar e publicar acervo no Cloudflare R2
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: "Commit do Sigoli-TSE (padrão: snapshot já utilizado pelo simulador)"
+        required: false
+        default: "1264267a2e05f98e109563a967c6021a20688acd"
+      deploy_worker:
+        description: "Publicar também o Worker que entrega os arquivos ao simulador"
+        type: boolean
+        required: true
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: simulador-r2-data
+  cancel-in-progress: false
+
+jobs:
+  build-upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: auto
+      R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME || 'simulador-eleitoral-data' }}
+    steps:
+      - name: Baixar arquivos de implantação
+        uses: actions/checkout@v4
+
+      - name: Baixar snapshot fixado do Sigoli-TSE
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha || '1264267a2e05f98e109563a967c6021a20688acd' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fL --retry 5 --retry-delay 3 \
+            "https://github.com/matheus-sigoli/Sigoli-TSE/archive/${SOURCE_SHA}.zip" \
+            -o sigoli-source.zip
+          unzip -q sigoli-source.zip
+          ROOT="Sigoli-TSE-${SOURCE_SHA}"
+          test -d "$ROOT/public/data"
+          test -d "$ROOT/public/geo"
+          echo "SOURCE_ROOT=$ROOT" >> "$GITHUB_ENV"
+          echo "SOURCE_SHA=$SOURCE_SHA" >> "$GITHUB_ENV"
+
+      - name: Montar acervo completo do simulador
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$SOURCE_ROOT" "$SOURCE_SHA" <<'PY'
+          from pathlib import Path
+          import json, shutil, sys
+
+          root = Path(sys.argv[1])
+          source_sha = sys.argv[2]
+          data_root = root / "public" / "data"
+          geo_root = root / "public" / "geo"
+          site = Path("_site")
+          for folder in ("data", "geo", "ibge"):
+              (site / folder).mkdir(parents=True, exist_ok=True)
+
+          # Resultados gerais e históricos: não incluir resultados por locais
+          # aqui, pois são selecionados separadamente para limitar os cargos.
+          excluded_data = {"locais", "bairros"}
+          data_files = [
+              p for p in data_root.rglob("*")
+              if p.is_file()
+              and not (excluded_data & {part.lower() for part in p.relative_to(data_root).parts})
+          ]
+
+          # Resultados por local: somente Presidente, Governador e Senador,
+          # nos anos para os quais o pacote Sigoli contém esses dados.
+          local_years = {"2002", "2006", "2010", "2014", "2018", "2022", "2026"}
+          local_offices = {"presidente", "governador", "senador"}
+          local_files = []
+          for p in data_root.rglob("*.json"):
+              rel = p.relative_to(data_root)
+              parts = [x.lower() for x in rel.parts]
+              if len(parts) >= 5 and parts[0] in local_years and parts[1] in local_offices and "locais" in parts:
+                  local_files.append(p)
+          all_data = sorted(set(data_files + local_files))
+
+          root_geo_files = {"br.json", "estados.json", "malhas.json", "mundo.json", "regioes.json"}
+          root_geo_dirs = {"uf", "zonas", "zonas-cidade"}
+          year_geo_dirs = {"uf", "zonas", "zonas-cidade"}
+          excluded_geo = {"bairros"}
+
+          def selected_geo(rel):
+              parts = rel.parts
+              lower = [x.lower() for x in parts]
+              if any(x in excluded_geo for x in lower):
+                  return False
+              # Malhas atuais de locais e áreas de locais.
+              if len(parts) == 2 and lower[0] == "locais":
+                  return True
+              if len(parts) == 3 and lower[0] == "locais-areas":
+                  return True
+              # Malhas municipais/UF/zonas do pacote geral.
+              if len(parts) == 1:
+                  return parts[0] in root_geo_files
+              if lower[0] in root_geo_dirs:
+                  return len(parts) == 2
+              if len(parts[0]) == 4 and parts[0].isdigit():
+                  if len(parts) == 2:
+                      return parts[1] in {"br.json", "estados.json", "malhas.json"}
+                  if len(parts) >= 3 and lower[1] in year_geo_dirs:
+                      return True
+                  # Malhas históricas de locais e áreas de locais.
+                  if len(parts) == 3 and lower[1] == "locais":
+                      return True
+                  if len(parts) == 3 and lower[1] == "locais-areas":
+                      return True
+              return False
+
+          geo_files = sorted(p for p in geo_root.rglob("*") if p.is_file() and selected_geo(p.relative_to(geo_root)))
+          if len(all_data) < 1000 or len(geo_files) < 1000:
+              raise SystemExit(f"Seleção inesperadamente pequena: data={len(all_data)}, geo={len(geo_files)}")
+
+          for i, p in enumerate(all_data, 1):
+              rel = p.relative_to(data_root)
+              dest = site / "data" / rel
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copy2(p, dest)
+              if i % 3000 == 0:
+                  print(f"Resultados: {i}/{len(all_data)}", flush=True)
+
+          for i, p in enumerate(geo_files, 1):
+              rel = p.relative_to(geo_root)
+              dest = site / "geo" / rel
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copy2(p, dest)
+              if i % 500 == 0:
+                  print(f"Malhas: {i}/{len(geo_files)}", flush=True)
+
+          print("Pacote IBGE será baixado no passo seguinte.")
+          manifest = {
+              "source": "Sigoli-TSE",
+              "source_commit": source_sha,
+              "results_files": len(all_data),
+              "geometry_files": len(geo_files),
+              "local_years": sorted(local_years),
+              "local_offices": sorted(local_offices),
+              "excluded": ["bairros", "Deputado Federal", "Deputado Estadual"],
+          }
+          (site / "manifest-r2.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+          print(f"Seleção concluída: {len(all_data)} resultados e {len(geo_files)} arquivos geográficos.")
+          PY
+
+      - name: Baixar espelho IBGE e tabela de Governador 2026 2T
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p _site/ibge
+          fetch() {
+            local name="$1"; local url="$2"
+            curl -fL --retry 5 --retry-delay 2 "$url" -o "_site/ibge/$name"
+            test -s "_site/ibge/$name"
+          }
+          fetch municipios.json "https://servicodados.ibge.gov.br/api/v1/localidades/municipios"
+          fetch microrregioes.json "https://servicodados.ibge.gov.br/api/v1/localidades/microrregioes"
+          fetch mesorregioes.json "https://servicodados.ibge.gov.br/api/v1/localidades/mesorregioes"
+          fetch regioes-imediatas.json "https://servicodados.ibge.gov.br/api/v1/localidades/regioes-imediatas"
+          fetch malha-microrregioes.json "https://servicodados.ibge.gov.br/api/v3/malhas/paises/BR?formato=application/vnd.geo+json&qualidade=intermediaria&intrarregiao=microrregiao"
+          fetch malha-microrregioes-fallback.json "https://servicodados.ibge.gov.br/api/v3/malhas/paises/BR?formato=application/vnd.geo+json&qualidade=intermediaria&resolucao=4"
+          fetch malha-mesorregioes.json "https://servicodados.ibge.gov.br/api/v3/malhas/paises/BR?formato=application/vnd.geo+json&qualidade=intermediaria&intrarregiao=mesorregiao"
+          fetch malha-mesorregioes-fallback.json "https://servicodados.ibge.gov.br/api/v3/malhas/paises/BR?formato=application/vnd.geo+json&qualidade=intermediaria&resolucao=3"
+          fetch malha-regioes-imediatas.json "https://servicodados.ibge.gov.br/api/v3/malhas/paises/BR?formato=application/vnd.geo+json&qualidade=intermediaria&intrarregiao=regiao-imediata"
+          cp _site/ibge/malha-regioes-imediatas.json _site/ibge/malha-regioes-imediatas-legado.json
+          fetch malha-regioes-imediatas-fallback.json "https://servicodados.ibge.gov.br/api/v3/malhas/paises/BR?formato=application/vnd.geo+json&qualidade=intermediaria&resolucao=5"
+          fetch malha-estados.json "https://servicodados.ibge.gov.br/api/v3/malhas/paises/BR?formato=application/vnd.geo+json&qualidade=intermediaria&intrarregiao=UF"
+          fetch malha-municipios.json "https://servicodados.ibge.gov.br/api/v3/malhas/paises/BR?formato=application/vnd.geo+json&qualidade=minima&intrarregiao=municipio"
+          fetch governador-2026-2t-municipios.csv "https://nopolitica.com.br/dados/2026/governador-2-turno-municipios.csv"
+
+          python3 - <<'PY'
+          import json, shutil
+          from pathlib import Path
+          root = Path("_site/ibge")
+          fallbacks = {
+              "malha-microrregioes-fallback.json": "malha-microrregioes.json",
+              "malha-mesorregioes-fallback.json": "malha-mesorregioes.json",
+              "malha-regioes-imediatas-fallback.json": "malha-regioes-imediatas.json",
+              "malha-regioes-imediatas-legado.json": "malha-regioes-imediatas.json",
+          }
+          def read(p):
+              with p.open(encoding="utf-8") as f: return json.load(f)
+          for name, primary in fallbacks.items():
+              p = root / name
+              try:
+                  obj = read(p)
+                  valid = isinstance(obj, dict) and obj.get("type") == "FeatureCollection" and bool(obj.get("features"))
+              except Exception: valid = False
+              if not valid: shutil.copy2(root / primary, p)
+          for p in root.glob("*.json"):
+              obj = read(p)
+              if p.name.startswith("malha-") and (not isinstance(obj, dict) or obj.get("type") != "FeatureCollection" or not obj.get("features")):
+                  raise SystemExit(f"Malha IBGE inválida ou vazia: {p.name}")
+          print("Espelho IBGE validado.")
+          PY
+
+      - name: Comprimir JSONs e verificar integridade do pacote
+        shell: bash
+        run: |
+          set -euo pipefail
+          find _site/data _site/geo -type f -name '*.json' -print0 | while IFS= read -r -d '' f; do gzip -9 -n "$f"; done
+          python3 - <<'PY'
+          from pathlib import Path
+          import json
+          root = Path("_site")
+          manifest = json.loads((root / "manifest-r2.json").read_text(encoding="utf-8"))
+          files = list((root / "data").rglob("*.json.gz")) + list((root / "geo").rglob("*.json.gz"))
+          if len(files) < 1000: raise SystemExit(f"Poucos arquivos compactados: {len(files)}")
+          manifest["compressed_json_files"] = len(files)
+          manifest["compressed_bytes"] = sum(p.stat().st_size for p in files)
+          manifest["ibge_files"] = len(list((root / "ibge").iterdir()))
+          (root / "manifest-r2.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+          print(json.dumps(manifest, ensure_ascii=False, indent=2))
+          PY
+
+      - name: Instalar AWS CLI compatível com S3
+        run: python3 -m pip install --user awscli
+
+      - name: Publicar arquivos no R2
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          ENDPOINT="https://${CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          aws s3 sync _site/ "s3://${R2_BUCKET_NAME}/" \
+            --endpoint-url "$ENDPOINT" \
+            --delete --no-progress --only-show-errors \
+            --cache-control "public, max-age=3600, s-maxage=86400"
+          aws s3 ls "s3://${R2_BUCKET_NAME}/" --endpoint-url "$ENDPOINT"
+
+      - name: Publicar Worker de leitura (workers.dev)
+        if: ${{ inputs.deploy_worker }}
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy
