@@ -17089,7 +17089,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
 </div>
 <div id="govsen-prefeito-box" style="border:1px solid var(--border,#243049);border-radius:8px;padding:10px;margin:10px 0">
 <div style="font-weight:700;font-size:.82rem;margin-bottom:6px">Prefeito — importar uma cidade por zonas ou locais</div>
-<p class="gs-muted" style="margin:0 0 8px">Cada cidade tem seus próprios candidatos. Escolha uma cidade e importe o mapa dela por zona eleitoral (ZEs) ou por local de votação (LVs). Os dois turnos são importados quando existirem.</p>
+<p class="gs-muted" style="margin:0 0 8px">Cada cidade tem seus próprios candidatos. Escolha uma cidade e importe o mapa dela por zona eleitoral (ZEs) ou por local de votação (LVs). Os dois turnos são importados quando existirem. Anos anteriores a 2024 só funcionam depois de gerados no GitHub (Actions → "Gerar dados municipais de um ano").</p>
 <div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">
 <label class="gs-muted">Ano<select id="govsen-pref-year"></select></label>
 <div style="flex:1;min-width:220px;position:relative">
@@ -18448,7 +18448,7 @@ window.__sigoliOfflineStatus=async function(){try{const db=await sigoliOfflineOp
  // Cada cidade tem candidatos próprios; por isso a importação é sempre de uma cidade por vez.
  // O arquivo da cidade (data/ANO/prefeito/TURNO/cidade/IBGE.json) traz zonas ("IBGE-zona") e
  // locais ("00000-zona-local") no mesmo formato dos arquivos de Presidente/Governador/Senador.
- const PREFEITO_ANOS = ['2024'];
+ const PREFEITO_ANOS = ['2024', '2020', '2016', '2012', '2008'];
  let prefPick = null;
  const prefStatus = (txt) => { const el = $('govsen-pref-status'); if (el) el.textContent = txt; };
  async function loadPrefeitoFiles(year, ibge, uf) {
@@ -18463,7 +18463,11 @@ window.__sigoliOfflineStatus=async function(){try{const db=await sigoliOfflineOp
      fetchTurn(1).catch(() => null),
      hasSecond ? fetchTurn(2).catch(() => null) : Promise.resolve(null)
    ]);
-   if (!first && !second) throw new Error('A base não tem resultados de prefeito de ' + year + ' para esta cidade.');
+   if (!first && !second) {
+     throw new Error(year === '2024'
+       ? 'A base não tem resultados de prefeito de 2024 para esta cidade.'
+       : 'Os dados de prefeito de ' + year + ' ainda não estão no site. No GitHub, rode em Actions: "Gerar dados municipais de um ano" (ano ' + year + ') e depois "Publicar dados offline em GitHub Pages".');
+   }
    return { first, second };
  }
  function prefeitoZoneFile(file, ibge) {

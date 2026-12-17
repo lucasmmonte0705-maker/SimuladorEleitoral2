@@ -118,6 +118,28 @@ jobs:
           print(f"Pronto: {len(data_files)} arquivos de resultados + {len(geo_files)} arquivos geográficos; {total_bytes} bytes sem compressão.")
           PY
 
+      - name: Sobrepor anos municipais gerados (Prefeito por zona e local)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p extras
+          if gh release view dados-municipais --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release download dados-municipais --repo "$GITHUB_REPOSITORY" --pattern 'municipal-*.zip' --dir extras || true
+            for z in extras/municipal-*.zip; do
+              [ -e "$z" ] || continue
+              echo "Sobrepondo $z"
+              unzip -q -o "$z" -d _site
+            done
+          else
+            echo "Nenhum ano municipal extra publicado ainda."
+          fi
+          total=$(du -sb _site | cut -f1)
+          echo "Tamanho final do site: $total bytes"
+          # GitHub Pages limita o site publicado a 1 GB; mantemos margem de segurança.
+          test "$total" -lt 950000000
+
       - name: Configurar GitHub Pages
         uses: actions/configure-pages@v5
         with:

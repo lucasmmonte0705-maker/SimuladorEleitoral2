@@ -1,0 +1,154 @@
+# Gera os dados de UMA eleição municipal (Prefeito) — resultados por cidade, zonas e locais de votação —
+# usando os mesmos scripts do Sigoli.TSE que produziram os dados de 2024, e publica o resultado como um
+# pacote no Release "dados-municipais". Depois, rode "Publicar dados offline em GitHub Pages" para colocar
+# o pacote no ar (esse outro workflow junta os pacotes do Release ao site).
+#
+# Como usar: Actions → "Gerar dados municipais de um ano" → Run workflow → escolha o ano (2020, 2016, 2012, 2008…).
+# Demora de 1 a 5 horas. Só dados de Prefeito entram no pacote (Vereador deixaria o site grande demais).
+name: Gerar dados municipais de um ano
+
+on:
+  workflow_dispatch:
+    inputs:
+      ano:
+        description: "Ano da eleição municipal (múltiplo de 4, ex.: 2020)"
+        required: true
+        default: "2020"
+      source_sha:
+        description: "Commit do Sigoli.TSE com os scripts (deixe o padrão)"
+        required: false
+        default: "1264267a2e05f98e109563a967c6021a20688acd"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gerar-municipal-${{ inputs.ano }}
+  cancel-in-progress: false
+
+jobs:
+  gerar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      ANO: ${{ inputs.ano }}
+      SOURCE_SHA: ${{ inputs.source_sha || '1264267a2e05f98e109563a967c6021a20688acd' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Validar o ano
+        run: |
+          set -euo pipefail
+          if ! [[ "$ANO" =~ ^[0-9]{4}$ ]] || [ $((ANO % 4)) -ne 0 ] || [ "$ANO" -lt 1996 ] || [ "$ANO" -ge 2026 ]; then
+            echo "Ano inválido: $ANO (use 2024, 2020, 2016, 2012, 2008, 2004, 2000 ou 1996)"; exit 1
+          fi
+
+      - name: Baixar o Sigoli.TSE (scripts e malhas) no commit indicado
+        run: |
+          set -euo pipefail
+          curl -fL --retry 4 --retry-delay 3 "https://github.com/matheus-sigoli/Sigoli-TSE/archive/${SOURCE_SHA}.zip" -o sigoli.zip
+          unzip -q sigoli.zip
+          mv "Sigoli-TSE-${SOURCE_SHA}" sigoli
+          test -f sigoli/scripts/municipal-tse.mjs
+          test -f sigoli/scripts/zonas-locais.mjs
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Dependências
+        working-directory: sigoli
+        run: npm install --no-audit --no-fund
+
+      - name: Resultados por município (TSE)
+        working-directory: sigoli
+        run: node --max-old-space-size=12000 scripts/municipal-tse.mjs --ano "$ANO" --baixar
+
+      - name: Malha municipal do ano
+        working-directory: sigoli
+        run: node scripts/malha-ano.mjs --ano "$ANO"
+
+      - name: Zonas e locais de votação (um arquivo por cidade)
+        working-directory: sigoli
+        run: node --max-old-space-size=14000 scripts/zonas-locais.mjs --ano "$ANO" --baixar
+
+      - name: Simplificar as bordas das zonas
+        working-directory: sigoli
+        run: node scripts/simplificar-topo.mjs --tol 0.0006 public/geo/$ANO/zonas/*.json public/geo/$ANO/zonas-cidade/*.json
+
+      - name: Correspondência das áreas dos locais (Atlas 2026)
+        working-directory: sigoli
+        continue-on-error: true
+        run: node scripts/areas-ano.mjs --ano "$ANO"
+
+      - name: Conferir somas (zonas e locais contra o total de cada cidade)
+        working-directory: sigoli
+        run: |
+          node - <<'JS'
+          const fs = require('fs');
+          const ano = process.env.ANO;
+          let ok = 0, ruimZ = 0, ruimL = 0, semZ = 0, semL = 0, n = 0;
+          for (const t of [1, 2]) {
+            const dir = `public/data/${ano}/prefeito/${t}/cidade`;
+            if (!fs.existsSync(dir)) continue;
+            for (const f of fs.readdirSync(dir)) {
+              const d = JSON.parse(fs.readFileSync(`${dir}/${f}`, 'utf8'));
+              const ib = f.replace('.json', '');
+              const tot = d.total && d.total.c; if (!tot) continue;
+              const somar = (re) => { const s = tot.map(() => 0); let k = 0;
+                for (const [key, m] of Object.entries(d.mun || {})) if (re.test(key)) { k++; (m.c || []).forEach((v, i) => { s[i] += v || 0; }); }
+                return { s, k }; };
+              const z = somar(new RegExp(`^${ib}-\\d+$`)), l = somar(/^\d{5}-\d+-\d+$/);
+              n++;
+              if (!z.k) semZ++; else if (z.s.some((v, i) => v !== tot[i])) ruimZ++;
+              if (!l.k) semL++; else if (l.s.some((v, i) => v !== tot[i])) ruimL++;
+              if (z.k && l.k && !z.s.some((v, i) => v !== tot[i]) && !l.s.some((v, i) => v !== tot[i])) ok++;
+            }
+          }
+          console.log(`Arquivos de cidade conferidos: ${n}`);
+          console.log(`  zonas e locais batem com o total: ${ok}`);
+          console.log(`  zonas divergentes: ${ruimZ} · sem zonas: ${semZ}`);
+          console.log(`  locais divergentes: ${ruimL} · sem locais: ${semL}`);
+          if (n === 0) { console.log('::error::Nenhuma cidade gerada.'); process.exit(1); }
+          if (ruimZ + ruimL > n * 0.05) console.log('::warning::Mais de 5% das cidades têm soma diferente do total. Confira antes de usar este ano.');
+          JS
+
+      - name: Montar o pacote (somente Prefeito, sem Vereador e sem bairros)
+        working-directory: sigoli
+        run: |
+          set -euo pipefail
+          mkdir -p ../pacote
+          python3 - <<'PY'
+          import os, shutil
+          ano = os.environ["ANO"]
+          dest = "../pacote"
+          def copiar(src, dst):
+              if os.path.isdir(src):
+                  shutil.copytree(src, os.path.join(dest, dst), dirs_exist_ok=True)
+              elif os.path.isfile(src):
+                  os.makedirs(os.path.dirname(os.path.join(dest, dst)), exist_ok=True)
+                  shutil.copy2(src, os.path.join(dest, dst))
+          d = f"public/data/{ano}"
+          for nome in ("municipios.json", "segundo-turno.json", "meta.json"):
+              copiar(f"{d}/{nome}", f"data/{ano}/{nome}")
+          copiar(f"{d}/prefeito", f"data/{ano}/prefeito")
+          g = f"public/geo/{ano}"
+          for nome in ("br.json", "malhas.json", "estados.json"):
+              copiar(f"{g}/{nome}", f"geo/{ano}/{nome}")
+          for sub in ("uf", "zonas", "zonas-cidade", "locais", "locais-areas"):
+              copiar(f"{g}/{sub}", f"geo/{ano}/{sub}")
+          PY
+          cd ../pacote
+          test -d "data/$ANO/prefeito"
+          du -sh .
+          zip -q -r -9 "../municipal-$ANO.zip" data geo
+          ls -l "../municipal-$ANO.zip"
+
+      - name: Publicar o pacote no Release "dados-municipais"
+        run: |
+          set -euo pipefail
+          if ! gh release view dados-municipais >/dev/null 2>&1; then
+            gh release create dados-municipais --title "Dados municipais (Prefeito por zona e local)" \
+              --notes "Pacotes gerados pelo workflow 'Gerar dados municipais de um ano'. Cada pacote vira parte do site quando 'Publicar dados offline em GitHub Pages' roda."
+          fi
+          gh release upload dados-municipais "municipal-$ANO.zip" --clobber
+          echo "Pacote municipal-$ANO.zip publicado. Agora rode 'Publicar dados offline em GitHub Pages'."
