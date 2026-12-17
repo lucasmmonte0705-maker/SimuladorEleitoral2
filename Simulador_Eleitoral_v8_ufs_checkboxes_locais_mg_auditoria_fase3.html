@@ -7130,17 +7130,27 @@ function App() {
     },
     [effectiveVotes1T, order1T, candMap, candidates, effectiveExcluded, invalidIds, effectiveUnits, inheritedUnits]
   );
+  // Viradas (1T→2T) por unidade: municípios, zonas (ZEs) e locais de votação (LVs).
+  const flipsActive = mapLevel === 'municipal' ? !aggregateByUF : (mapLevel === 'zona' || mapLevel === 'local');
+  // Nome da unidade que aparece nos cartões do resultado nacional.
+  const unitNoun = mapLevel === 'zona'
+    ? (aggregateByUF ? 'UF' : (aggregateZonaByMun ? 'municípios' : 'ZEs'))
+    : (mapLevel === 'local'
+      ? (aggregateLocalByZona ? 'ZEs' : 'LVs')
+      : ((!aggregateByUF && !aggregateByMicro && !aggregateByMeso && !aggregateByImed)
+        ? (mapLevel === 'municipal' ? 'municípios' : 'UF')
+        : (aggregateByImed ? 'regiões imediatas' : (aggregateByMeso ? 'mesorregiões' : (aggregateByMicro ? 'microrregiões' : 'UF')))));
   const national = useMemo(
     () => computeNational(
       stateResults,
       visibleCandidates,
       invalidIds,
       effectiveUnits,
-      // Viradas por unidade também na visão por microrregião
-      mapLevel === 'municipal' && !aggregateByUF,
+      // Viradas por unidade também na visão por microrregião, zonas e locais
+      flipsActive,
       round === '2T' ? results1T : null
     ),
-    [stateResults, visibleCandidates, invalidIds, effectiveUnits, mapLevel, aggregateByUF, aggregateByMicro, round, results1T]
+    [stateResults, visibleCandidates, invalidIds, effectiveUnits, flipsActive, aggregateByMicro, round, results1T]
   );
 
   const national1T = useMemo(
@@ -14384,7 +14394,7 @@ const downloadMap = async () => {
                   )
                   );
                 })()
-                , round === '2T' && mapLevel === 'municipal' && !aggregateByUF && React.createElement('label', { style: { display: 'flex', alignItems: 'center', gap: 7, fontSize: '0.72rem', color: 'var(--muted)', margin: '4px 0 9px', cursor: 'pointer' } }
+                , round === '2T' && flipsActive && React.createElement('label', { style: { display: 'flex', alignItems: 'center', gap: 7, fontSize: '0.72rem', color: 'var(--muted)', margin: '4px 0 9px', cursor: 'pointer' } }
                     , React.createElement('input', { type: 'checkbox', checked: showIndividualFlips, onChange: (e) => setShowIndividualFlips(e.target.checked) })
                     , 'Mostrar composição das viradas'
                   )
@@ -14459,17 +14469,15 @@ const downloadMap = async () => {
                           React.createElement('span', null
                             , c.states
                             , " "
-                            , mapLevel === 'municipal' && !aggregateByUF && !aggregateByMicro && !aggregateByMeso && !aggregateByImed
-                              ? 'municípios'
-                              : (aggregateByImed ? 'regiões imediatas' : (aggregateByMeso ? 'mesorregiões' : (aggregateByMicro ? 'microrregiões' : 'UF')))
-                            , round === '2T' && mapLevel === 'municipal' && !aggregateByUF && c.statesDelta != null
+                            , (c.states === 1 ? ({ 'ZEs': 'ZE', 'LVs': 'LV', 'municípios': 'município', 'regiões imediatas': 'região imediata', 'mesorregiões': 'mesorregião', 'microrregiões': 'microrregião' }[unitNoun] || unitNoun) : unitNoun)
+                            , round === '2T' && flipsActive && c.statesDelta != null
                               ? React.createElement('span', { style: { marginLeft: 4, color: c.color || 'var(--muted)', fontWeight: 700 } }
                                 , '('
                                 , c.statesDelta > 0 ? '+' + c.statesDelta : c.statesDelta
                                 , ')'
                               )
                               : null
-                            , showIndividualFlips && round === '2T' && mapLevel === 'municipal' && !aggregateByUF && c.flipBreakdown && c.flipBreakdown.length > 0
+                            , showIndividualFlips && round === '2T' && flipsActive && c.flipBreakdown && c.flipBreakdown.length > 0
                               ? React.createElement('span', { style: { marginLeft: 12, display: 'inline-flex', flexWrap: 'wrap', columnGap: 12, rowGap: 5, alignItems: 'center', verticalAlign: 'middle' }, 'aria-label': 'Composição das viradas por candidato que venceu as cidades no primeiro turno' },
                                   ...c.flipBreakdown.map((item) => React.createElement('span', { key: item.sourceId, style: { color: item.color, fontWeight: 700, fontSize: '0.76rem', whiteSpace: 'nowrap', display: 'inline-block', padding: '1px 3px', letterSpacing: '0.025em' }, title: (item.delta > 0 ? 'Recebeu ' : 'Perdeu ') + Math.abs(item.delta) + (Math.abs(item.delta) === 1 ? ' município que havia sido vencido no 1º turno por ' : ' municípios que haviam sido vencidos no 1º turno por ') + item.sourceName },
                                     (item.delta > 0 ? '+ ' : '− ') + Math.abs(item.delta)
