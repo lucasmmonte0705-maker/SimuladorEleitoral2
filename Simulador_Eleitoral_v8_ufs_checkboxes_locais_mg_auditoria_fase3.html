@@ -2276,8 +2276,10 @@ function(a,b,c){if(!Vd(b))throw Error(m(200));return Wd(null,a,b,!1,c)};Q.unmoun
     const name = String(st.name || '');
     if (id === 'VT') return 'Voto em trânsito';
     if (id === 'ZZ' || /^exterior$/i.test(name)) return 'Exterior';
-    if (id === 'DF' || id === '5300108' || /^brasília$|^brasilia$/i.test(name)) return 'DF';
-    if (id === '2605459' || /noronha/i.test(name)) return 'Fernando de Noronha';
+    // Nomes só valem para municípios (ids de 7 dígitos): uma zona ou um local chamado "Noronha" não é Fernando de Noronha.
+    const isMuniId = /^\d{7}$/.test(id) || id === 'DF';
+    if (id === 'DF' || id === '5300108' || (isMuniId && /^brasília$|^brasilia$/i.test(name))) return 'DF';
+    if (id === '2605459' || (isMuniId && /noronha/i.test(name))) return 'Fernando de Noronha';
     if (st.historicalDistrict) return 'Distrito histórico (2002)';
     if (st.dataOnly) return 'Unidade de apuração sem polígono';
     return null;
@@ -12250,7 +12252,9 @@ const cmpList = take(cmp, (row) => row.swing, true);
           const uf = String(pack.__zonaUF || '').toUpperCase();
           return mapEngineRef.current.loadZona(yearStr, uf);
         })().then((list) => {
-          const zonaUnits = [...(list || []), ...((pack.__zonaExtraUnits || []).map((x) => ({ ...x })))];
+          const zonaCity = pack.__zonaIBGE ? String(pack.__zonaIBGE) : '';
+          const zonaBase = zonaCity ? (list || []).filter((u) => String(u.id).split('-')[0] === zonaCity) : (list || []);
+          const zonaUnits = [...zonaBase, ...((pack.__zonaExtraUnits || []).map((x) => ({ ...x })))];
           setUnits(zonaUnits);
           const zonaExcluded = resolveImportExclusions(zonaUnits, null, voteKeysOfficial);
           setExcluded(zonaExcluded);
@@ -17083,6 +17087,26 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
 </div>
 <p class="gs-muted" id="govsen-import-status" style="margin:7px 0 0"></p>
 </div>
+<div id="govsen-prefeito-box" style="border:1px solid var(--border,#243049);border-radius:8px;padding:10px;margin:10px 0">
+<div style="font-weight:700;font-size:.82rem;margin-bottom:6px">Prefeito — importar uma cidade por zonas ou locais</div>
+<p class="gs-muted" style="margin:0 0 8px">Cada cidade tem seus próprios candidatos. Escolha uma cidade e importe o mapa dela por zona eleitoral (ZEs) ou por local de votação (LVs). Os dois turnos são importados quando existirem.</p>
+<div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">
+<label class="gs-muted">Ano<select id="govsen-pref-year"></select></label>
+<div style="flex:1;min-width:220px;position:relative">
+<input id="govsen-pref-search" type="search" autocomplete="off" placeholder="Cidade (nome, nome/UF ou código IBGE)" style="width:100%"/>
+<div id="govsen-pref-suggest" style="max-height:170px;overflow:auto;border-radius:6px"></div>
+</div>
+</div>
+<div id="govsen-pref-chosen" class="gs-muted" style="margin-top:4px;font-size:.74rem"></div>
+<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+<label class="gs-muted"><input checked="" id="govsen-pref-branco" type="checkbox"/> Brancos</label>
+<label class="gs-muted"><input checked="" id="govsen-pref-nulo" type="checkbox"/> Nulos</label>
+<label class="gs-muted"><input checked="" id="govsen-pref-abstencao" type="checkbox"/> Abstenções</label>
+<button class="primary" id="govsen-pref-zonas" type="button">Importar por ZONAS (ZEs)</button>
+<button class="primary" id="govsen-pref-locais" type="button">Importar por LOCAIS (LVs)</button>
+</div>
+<p class="gs-muted" id="govsen-pref-status" style="margin:7px 0 0"></p>
+</div>
 <div id="govsen-batch-box" style="border:1px solid var(--border,#243049);border-radius:8px;padding:10px;margin:10px 0">
 <div style="font-weight:700;font-size:.82rem;margin-bottom:6px">Importar várias eleições de uma vez</div>
 <p class="gs-muted" style="margin:0 0 8px">Marque cargos, UFs e anos e clique em Importar agora: todas as combinações são importadas de uma vez. Todas as eleições escolhidas são importadas juntas numa única eleição do simulador, com os candidatos de todas misturados (mais brancos, nulos, abstenções e os turnos disponíveis). A malha é a do ano mais recente da fila. Campos que a fonte não traz completos são omitidos automaticamente (nunca viram zero).</p>
@@ -18419,6 +18443,153 @@ window.__sigoliOfflineStatus=async function(){try{const db=await sigoliOfflineOp
    }
  }
 
+
+ // ===== Prefeito: importação por cidade (zonas e locais de votação) =====
+ // Cada cidade tem candidatos próprios; por isso a importação é sempre de uma cidade por vez.
+ // O arquivo da cidade (data/ANO/prefeito/TURNO/cidade/IBGE.json) traz zonas ("IBGE-zona") e
+ // locais ("00000-zona-local") no mesmo formato dos arquivos de Presidente/Governador/Senador.
+ const PREFEITO_ANOS = ['2024'];
+ let prefPick = null;
+ const prefStatus = (txt) => { const el = $('govsen-pref-status'); if (el) el.textContent = txt; };
+ async function loadPrefeitoFiles(year, ibge, uf) {
+   const fetchTurn = (t) => fetchSigoliJson(year + '/prefeito/' + t + '/cidade/' + ibge + '.json');
+   let hasSecond = true;
+   try {
+     const list = await fetchSigoliJson(year + '/segundo-turno.json');
+     const ufList = list && (list[String(uf).toLowerCase()] || list[String(uf).toUpperCase()]);
+     if (Array.isArray(ufList)) hasSecond = ufList.map(String).includes(String(ibge));
+   } catch (e) { hasSecond = true; }
+   const [first, second] = await Promise.all([
+     fetchTurn(1).catch(() => null),
+     hasSecond ? fetchTurn(2).catch(() => null) : Promise.resolve(null)
+   ]);
+   if (!first && !second) throw new Error('A base não tem resultados de prefeito de ' + year + ' para esta cidade.');
+   return { first, second };
+ }
+ function prefeitoZoneFile(file, ibge) {
+   if (!file) return null;
+   const mun = {};
+   const re = new RegExp('^' + ibge + '-(\\d+)$');
+   Object.keys(file.mun || {}).forEach((k) => { const m = re.exec(k); if (m) mun[String(Number(m[1]))] = file.mun[k]; });
+   return { cands: file.cands, mun, total: file.total, fonte: 'Sigoli.TSE prefeito', abr: file.uf || '' };
+ }
+ // Compara a soma importada com o total publicado da cidade (por candidato).
+ function prefeitoDiff(conv, file) {
+   if (!conv || !file || !file.total || !Array.isArray(file.total.c)) return null;
+   let diffs = 0;
+   conv.candidates.forEach((c, i) => {
+     let sum = 0;
+     Object.keys(conv.votes || {}).forEach((k) => { sum += Number((conv.votes[k] || {})[c.id]) || 0; });
+     if (sum !== (Number(file.total.c[i]) || 0)) diffs++;
+   });
+   return diffs;
+ }
+ async function importPrefeito(level) {
+   const y = ($('govsen-pref-year') || {}).value || PREFEITO_ANOS[0];
+   const typed = (($('govsen-pref-search') || {}).value || '').trim();
+   let city = prefPick;
+   if (typed) {
+     const rr = sigoliResolveCities(typed);
+     if (rr.list.length === 1) city = rr.list[0];
+     else if (!city) { prefStatus(rr.errors.join(' ') || 'Escolha uma cidade na lista de sugestões.'); return; }
+   }
+   if (!city) { prefStatus('Escolha uma cidade (digite o nome e clique na sugestão).'); return; }
+   const { ibge, nome, uf } = city;
+   const isZona = level === 'zona';
+   prefStatus('Carregando ' + (isZona ? 'zonas' : 'locais de votação') + ' de ' + nome + '/' + uf + ' (' + y + ')…');
+   try {
+     const files = await loadPrefeitoFiles(y, ibge, uf);
+     let a = null, b = null;
+     const orphanUnits = [];
+     if (isZona) {
+       const mesh = (await loadZonaMeshList(uf, y)).filter((m) => String(m.ibge) === String(ibge)).map((m) => ({ ...m, zona: String(Number(m.zona)) }));
+       if (!mesh.length) throw new Error('Esta cidade não tem malha de zonas em ' + y + '.');
+       a = files.first ? convertZoneFile(prefeitoZoneFile(files.first, ibge), mesh, y, { uf }) : null;
+       b = files.second ? convertZoneFile(prefeitoZoneFile(files.second, ibge), mesh, y, { uf }) : null;
+       [a, b].forEach((x) => { if (x) (x.orphans || []).forEach((p) => { if (!orphanUnits.find((q) => q.id === p.id)) orphanUnits.push({ id: p.id, name: 'Zona ' + p.zona + ' (' + uf + ') — sem polígono na malha', uf, region: (SimDataRef().UF_REGION || {})[uf] || '', dataOnly: true, zona: p.zona }); }); });
+     } else {
+       const catalog = await fetchSigoliGeoJson(y + '/locais/' + uf.toLowerCase() + '.json');
+       const rows = localCatalogRows(catalog, ibge);
+       if (!rows.length) throw new Error('Esta cidade não tem locais de votação cadastrados em ' + y + '.');
+       const mesh = rows.map((row) => ({ id: row.id, zona: row.zona || row.id.split('-')[1] || '', ibge: row.ibge, uf }));
+       a = files.first ? convertLocalFile(files.first, mesh, y) : null;
+       b = files.second ? convertLocalFile(files.second, mesh, y) : null;
+     }
+     sigoliLinkRounds(a, b);
+     const diffA = prefeitoDiff(a, files.first), diffB = prefeitoDiff(b, files.second);
+     const unionMap = new Map();
+     [a, b].forEach((x) => { if (x) x.candidates.forEach((c) => { if (!unionMap.has(c.id)) unionMap.set(c.id, c); }); });
+     const union = [...unionMap.values()];
+     if (!union.length) throw new Error('Nenhum candidato encontrado.');
+     const votes1T = a ? a.votes : {}, votes2T = b ? b.votes : {};
+     const pack = {
+       id: y,
+       name: 'Prefeito ' + y + ' — ' + (isZona ? 'Zonas ' : 'Locais ') + nome + '/' + uf,
+       source: (a && a.sourceMeta) || 'Sigoli.TSE prefeito',
+       hasMunicipal: true,
+       candidates: union,
+       allCandidates: union,
+       metaCandidates: [
+         { id: 'branco_' + y, name: 'Brancos', color: '#BDBDBD' },
+         { id: 'nulo_' + y, name: 'Nulos', color: '#757575' },
+         { id: 'abstencao_' + y, name: 'Abstenções', color: '#424242' }
+       ],
+       order2T: b ? b.candidates.map((c) => c.id) : [],
+       __govsenMunicipal: { votes1T, votes2T }
+     };
+     if (isZona) { pack.__zonaUF = uf; pack.__zonaIBGE = String(ibge); pack.__zonaExtraUnits = orphanUnits; pack.__govsenZonal = { votes1T, votes2T }; }
+     else { pack.__localUF = uf; pack.__localIBGE = String(ibge); pack.__govsenLocal = { votes1T, votes2T }; }
+     const opts = {
+       selectedIds: union.map((c) => c.id),
+       branco: $('govsen-pref-branco').checked,
+       nulo: $('govsen-pref-nulo').checked,
+       abstencao: $('govsen-pref-abstencao').checked
+     };
+     const fn = isZona ? window.__loadGovSenZonal : window.__loadGovSenLocal;
+     if (typeof fn !== 'function') throw new Error('Importador indisponível — recarregue a página.');
+     const ok = fn(pack, opts);
+     if (!ok) { prefStatus('A importação foi cancelada.'); return; }
+     let msg = 'Prefeito ' + y + ' de ' + nome + '/' + uf + ' importado por ' + (isZona ? 'zonas' : 'locais de votação') + ': ' + (a ? '1º turno' : '') + (a && b ? ' e ' : '') + (b ? '2º turno' : '') + '.';
+     if (isZona && orphanUnits.length) msg += ' ' + orphanUnits.length + ' zona(s) sem polígono entraram nos totais como unidade sem mapa.';
+     const bad = [diffA, diffB].filter((d) => d);
+     if (bad.length) msg += ' ATENÇÃO: a soma por ' + (isZona ? 'zona' : 'local') + ' difere do total publicado da cidade para ao menos um candidato.';
+     else if (diffA === 0 || diffB === 0) msg += ' Conferência: a soma por ' + (isZona ? 'zona' : 'local') + ' coincide com o total publicado da cidade.';
+     prefStatus(msg);
+   } catch (err) {
+     console.error(err);
+     prefStatus('Não foi possível importar: ' + (err && err.message ? err.message : 'erro desconhecido'));
+   }
+ }
+ function initPrefeitoBox() {
+   const sel = $('govsen-pref-year'), inp = $('govsen-pref-search'), box = $('govsen-pref-suggest');
+   if (!sel || !inp || !box) return;
+   PREFEITO_ANOS.forEach((y) => { const o = document.createElement('option'); o.value = y; o.textContent = y; sel.appendChild(o); });
+   const choose = (m) => { prefPick = m; inp.value = ''; box.replaceChildren(); $('govsen-pref-chosen').textContent = 'Cidade escolhida: ' + m.nome + ' / ' + m.uf + ' (IBGE ' + m.ibge + ')'; };
+   inp.addEventListener('input', () => {
+     box.replaceChildren();
+     const q = inp.value.trim();
+     if (q.length < 2 && !/^\d{3,}/.test(q)) return;
+     sigoliSearchCities(q, 8).forEach((m) => {
+       const bt = document.createElement('button');
+       bt.type = 'button';
+       bt.textContent = m.nome + ' — ' + m.uf + ' (' + m.ibge + ')';
+       bt.style.cssText = 'display:block;width:100%;text-align:left;padding:4px 8px;font-size:.76rem;cursor:pointer';
+       bt.addEventListener('mousedown', (e) => e.preventDefault());
+       bt.addEventListener('click', () => choose(m));
+       box.appendChild(bt);
+     });
+   });
+   inp.addEventListener('keydown', (e) => {
+     if (e.key !== 'Enter') return;
+     e.preventDefault();
+     const rr = sigoliResolveCities(inp.value);
+     const first = rr.list[0] || sigoliSearchCities(inp.value.trim(), 1)[0];
+     if (first) choose(first); else prefStatus(rr.errors.join(' ') || 'Cidade não encontrada.');
+   });
+   $('govsen-pref-zonas').addEventListener('click', () => importPrefeito('zona'));
+   $('govsen-pref-locais').addEventListener('click', () => importPrefeito('local'));
+ }
+
  // ----- Interface: escolha de UFs (zonas) e de municípios por nome (locais) -----
  const localPicks = [];
  function renderLocalChips() {
@@ -18485,6 +18656,7 @@ window.__sigoliOfflineStatus=async function(){try{const db=await sigoliOfflineOp
  $('govsen-import-button').addEventListener('click',importSelected);
  try{$('govsen-import-zonas-button').addEventListener('click',importSelectedZonas);}catch(e){}
  try{$('govsen-import-locais-button').addEventListener('click',importSelectedLocais);}catch(e){}
+ try{initPrefeitoBox();}catch(e){console.warn(e)}
  $('govsen-open')?.addEventListener('click',()=>{$('govsen-overlay').style.display='flex';render()});
  $('govsen-close').addEventListener('click',()=>$('govsen-overlay').style.display='none');
  $('govsen-overlay').addEventListener('click',e=>{if(e.target===$('govsen-overlay'))$('govsen-overlay').style.display='none'});
